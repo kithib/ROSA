@@ -631,15 +631,8 @@ def calculate_delta_theta_externally_lora_cg(model, hidden_states, logits, pi_st
 # 4. Iterative Problem Solving and Main Evaluation Loop
 ################################################################################
 
-def jaccard_similarity(text1, text2):
-    """Calculates the Jaccard similarity between two texts."""
-    set1 = set(text1.split())
-    set2 = set(text2.split())
-    intersection = len(set1.intersection(set2))
-    union = len(set1.union(set2))
-    return intersection / union if union != 0 else 0
 
-def solve_problem_iteratively(problem_data, model, original_base_model, tokenizer, device):
+def solve_problem_iteratively(problem_data, model, tokenizer, device):
     """
     [MODIFIED] Encapsulates the 10-turn iterative solving logic with verbose printing.
     Returns True if solved, False otherwise.
@@ -659,18 +652,13 @@ def solve_problem_iteratively(problem_data, model, original_base_model, tokenize
     pi_star_calculator = PiStarCalculator(reward_model, tokenizer, beta=1.0, device=device)
     
     messages = [{"role": "user", "content": math_problem + " " + instruction_following}]
-    base_messages = [{"role": "user", "content": math_problem + " " + instruction_following}]
     max_turns = 10
-    result = [False, False, 11, 11]
     for turn in range(1, max_turns + 1):
         print("\n" + "-"*25 + f" 第 {turn}/{max_turns} 轮迭代 " + "-"*25)
         
         context_text_loop = tokenizer.apply_chat_template(messages, tokenize=False, add_generation_prompt=True)
         context_ids = tokenizer(context_text_loop, return_tensors='pt', max_length=MAX_INPUT_LENGTH, truncation=True)['input_ids']
 
-        base_context_text_loop = tokenizer.apply_chat_template(base_messages, tokenize=False, add_generation_prompt=True)
-        base_context_ids = tokenizer(base_context_text_loop, return_tensors='pt', max_length=MAX_INPUT_LENGTH, truncation=True)['input_ids']
-        
         model.eval()
         with torch.no_grad():
             generated_ids = model.generate(
@@ -680,42 +668,15 @@ def solve_problem_iteratively(problem_data, model, original_base_model, tokenize
             )
             generated_text = tokenizer.decode(generated_ids[0, context_ids.shape[1]:], skip_special_tokens=True)
 
-            base_model_generated_ids = original_base_model.generate(
-                input_ids=base_context_ids.to(device),
-                max_new_tokens=1024,  top_p=0.9, temperature=1.0,
-                pad_token_id=tokenizer.eos_token_id
-            )
-            base_model_generated_text = tokenizer.decode(base_model_generated_ids[0, base_context_ids.shape[1]:], skip_special_tokens=True)
-        
-        similarity = jaccard_similarity(generated_text, base_model_generated_text)
-        
         print(f"模型回答: '{generated_text}'")
-        print(f"原始模型回答: '{base_model_generated_text}'")
-        print(f"回答相似度 (Jaccard): {similarity:.4f}")
         
         reward = reward_model.get_reward(generated_text)
-        base_reward = reward_model.get_reward(base_model_generated_text)
         print(f"获得奖励: {reward}")
-        print(f"base model 获得奖励 {base_reward}")
 
         if reward == 1.0:
             print(f"  [成功] 在第 {turn} 轮回答正确！")
-            result[0] = True
-            result[2] = turn
-            break
+            return True
         
-        if base_reward == 1.0:
-            print(f"  [成功] 在第 {turn} 轮回答正确！")
-            result[1] = True
-            if result[3] == 11:
-                result[3] = turn
-            base_messages.append({"role": "assistant", "content": base_model_generated_text})
-            base_messages.append({"role": "user", "content": "Right answer"})
-        else:
-            base_messages.append({"role": "assistant", "content": base_model_generated_text})
-            base_messages.append({"role": "user", "content": "Wrong answer, please rethink and try another way of thinking!"})
-
-
         messages.append({"role": "assistant", "content": generated_text})
         messages.append({"role": "user", "content": "Wrong answer, please rethink and try another way of thinking!"})
         
@@ -757,7 +718,7 @@ def solve_problem_iteratively(problem_data, model, original_base_model, tokenize
         print(f"成功应用 Δθ 到 LoRA 矩阵 A (范数: {delta_A.norm():.4f}) 和 B (范数: {delta_B.norm():.4f})。")
     
     print(f"  [失败] 达到最大迭代次数 {max_turns}，未能解决问题。")
-    return result
+    return False
 
 def main():
     print("="*80)
@@ -792,7 +753,6 @@ def main():
     model = get_peft_model(original_base_model, peft_config)
     model.print_trainable_parameters()
 
-
     print("模型加载完成。")
 
     print("\n--- 1. 加载数据集 ---")
@@ -807,7 +767,7 @@ def main():
     #math_dataset = get_M_IMO_questions()
     #math_dataset = get_MT_MATH100_questions()
     #math_dataset = get_MT_AIME24_questions()
-    if math_dataset is None:
+    if math_dataset is None or len(math_dataset) == 0:
         return
     print(f"成功加载 {len(math_dataset)} 个 MATH 问题。")
 
@@ -816,38 +776,25 @@ def main():
     problems_to_run = math_dataset.select(range(num_problems_to_evaluate))
     
     num_solved = 0
-    turn = [0]*11
-    base_num_solved = 0
-    base_turn = [0]*11    
     for i, problem_data in enumerate(problems_to_run):
         print("\n" + "#"*30 + f" 评估问题 {i+1}/{num_problems_to_evaluate} " + "#"*30)
         print(f"问题: {problem_data['problem'][:100]}...")
         print(f"答案: {problem_data['answer']}")
         
-        result = solve_problem_iteratively(problem_data, model, original_base_model, tokenizer, device)
-        if result[0]:
+        solved = solve_problem_iteratively(problem_data, model, tokenizer, device)
+        if solved:
             num_solved += 1
-        if result[1]:
-            base_num_solved += 1
-        turn[result[2] - 1] += 1
-        base_turn[result[3] - 1] += 1
         if device == 'cuda':
             torch.cuda.empty_cache()
-            
-            
+
     # --- Final Report ---
     print("\n" + "="*80)
     print("评估完成！")
     print("="*80)
     accuracy = (num_solved / num_problems_to_evaluate) * 100
-    base_accuracy = (base_num_solved / num_problems_to_evaluate) * 100
     print(f"总共评估问题数: {num_problems_to_evaluate}")
     print(f"成功解决问题数: {num_solved}")
-    print(f"10轮内解决率: {accuracy:.2f}%")
-    print(f"base model 成功解决问题数: {base_num_solved}")
-    print(f"base model 10轮内解决率: {base_accuracy:.2f}%")
-    print(f"解决问题使用的turn: {turn}")
-    print(f"base model 解决问题使用的turn: {base_turn}")
+    print(f"ROSA 正确率（10轮内）: {accuracy:.2f}%")
 
 if __name__ == "__main__":
     main()
