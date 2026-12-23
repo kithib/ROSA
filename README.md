@@ -38,3 +38,7 @@ pip install -r requirements.txt
 ```bash
  bash run_direct.sh
 ```
+
+## License
+
+The [MIT + NO CLAUDE License (MITNC-1.0)](LICENSE) applies to original contributions in this repository that Chenxing Wei owns or is authorized to license. Third-party code and datasets, including those under `dataset/`, retain their original terms and notices.
